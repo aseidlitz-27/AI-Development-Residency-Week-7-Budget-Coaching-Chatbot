@@ -56,7 +56,8 @@ handed to the model as text — the model never calculates or invents them.
 
 Next.js 14 (App Router) · React 18 · Material UI v5 · Supabase (Auth + Postgres +
 RLS, shared with the ADHD Budgeting App) · an OpenAI-compatible **AI Gateway**
-(Vercel AI Gateway by default) · hosted on Vercel.
+(**OpenRouter** by default; any OpenAI-compatible provider works via env vars) ·
+hosted on Vercel.
 
 ## Setup & run locally
 
@@ -72,10 +73,16 @@ npm run dev                         # http://localhost:3000
 |---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | browser + server | Same project as the ADHD Budgeting App |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | browser + server | Public anon key; RLS does the protecting |
-| `AI_GATEWAY_API_KEY` | **server only** | Vercel AI Gateway key — never exposed to the browser |
-| `AI_GATEWAY_BASE_URL` | server | OpenAI-compatible base URL (default: Vercel AI Gateway) |
-| `AI_CHAT_MODEL` | server | e.g. `anthropic/claude-3.5-haiku` |
+| `AI_GATEWAY_API_KEY` | **server only** | Gateway key (OpenRouter `sk-or-…`) — never exposed to the browser |
+| `AI_GATEWAY_BASE_URL` | server | OpenAI-compatible base URL (default: `https://openrouter.ai/api/v1`) |
+| `AI_CHAT_MODEL` | server | One or more model slugs, comma-separated; tried in order with fallback on 429/errors |
+| `AI_APP_URL` | server | Optional; sent to OpenRouter as `HTTP-Referer` |
 | `AI_EMBED_MODEL` | server | e.g. `openai/text-embedding-3-small` (only needed for `kb:embed`) |
+
+Because the gateway is OpenAI-compatible, swapping providers (OpenRouter ↔ Vercel
+AI Gateway ↔ others) is **env-only** — no code change. The service layer tries the
+listed chat models in order and falls back automatically when a free model is
+rate-limited.
 
 No secret is committed: `.env.local` is git-ignored and `.env.local.example`
 documents every variable.
