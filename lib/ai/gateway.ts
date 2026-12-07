@@ -17,8 +17,22 @@ export class GatewayNotConfiguredError extends Error {
 }
 
 const BASE_URL = process.env.AI_GATEWAY_BASE_URL || "https://ai-gateway.vercel.sh/v1";
-const CHAT_MODEL = process.env.AI_CHAT_MODEL || "anthropic/claude-3.5-haiku";
 const EMBED_MODEL = process.env.AI_EMBED_MODEL || "openai/text-embedding-3-small";
+
+// AI_CHAT_MODEL may list several models (comma-separated). We try them in order,
+// so a rate-limited free model falls back to the next one automatically.
+const CHAT_MODELS = (process.env.AI_CHAT_MODEL || "anthropic/claude-3.5-haiku")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+
+// OpenRouter asks for these (optional) attribution headers; harmless elsewhere.
+const EXTRA_HEADERS: Record<string, string> = {
+  "HTTP-Referer": process.env.AI_APP_URL || "https://github.com/aseidlitz-27",
+  "X-Title": "ADHD Budget Coach",
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function apiKey(): string {
   const key = process.env.AI_GATEWAY_API_KEY;
@@ -32,33 +46,56 @@ export function isGatewayConfigured(): boolean {
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
-/** Call the gateway's chat-completions endpoint and return the reply text. */
+/**
+ * Call the gateway's chat-completions endpoint and return the reply text.
+ * Tries each configured model in turn; on a transient error (429/5xx) it retries
+ * with backoff before moving to the next model. This keeps the coach usable on
+ * free, rate-limited models.
+ */
 export async function chatComplete(
   messages: ChatMessage[],
   opts: { temperature?: number; maxTokens?: number } = {},
 ): Promise<string> {
-  const res = await fetch(`${BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey()}`,
-    },
-    body: JSON.stringify({
-      model: CHAT_MODEL,
-      messages,
-      temperature: opts.temperature ?? 0.3,
-      max_tokens: opts.maxTokens ?? 700,
-    }),
-  });
+  const key = apiKey();
+  let lastErr = "";
 
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Gateway chat error ${res.status}: ${detail.slice(0, 300)}`);
+  for (const model of CHAT_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`${BASE_URL}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${key}`,
+          ...EXTRA_HEADERS,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: opts.temperature ?? 0.3,
+          max_tokens: opts.maxTokens ?? 700,
+        }),
+      });
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          choices?: { message?: { content?: string } }[];
+        };
+        const content = json.choices?.[0]?.message?.content?.trim();
+        if (content) return content;
+        lastErr = `empty response from ${model}`;
+        break; // empty — try the next model, not the same one again
+      }
+
+      lastErr = `${res.status} on ${model}: ${(await res.text().catch(() => "")).slice(0, 160)}`;
+      // Retry same model once on transient limits; otherwise move on.
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        await sleep(800);
+        continue;
+      }
+      break;
+    }
   }
-  const json = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
-  };
-  return json.choices?.[0]?.message?.content?.trim() ?? "";
+  throw new Error(`Gateway chat error — all models failed. Last: ${lastErr}`);
 }
 
 /** Embed one or more strings. Used to build and query the knowledge base. */
